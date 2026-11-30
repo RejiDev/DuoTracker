@@ -29,6 +29,7 @@ local queue, inbox = {}, {}
 local msgSeq = math.random(1, 90000)
 local dirty = false
 local restChecked = false -- the first reading of this session has been compared with the count
+local loggedOut = false   -- PLAYER_LOGOUT has fired: nothing the game says after it is real
 local helloAt = 0
 local summaryShown
 local lastTry = 0
@@ -208,7 +209,10 @@ local function ReadRXP()
         step, steps, nilIfEmpty(cfg)
 end
 
-local function Snapshot()
+-- atLogout: during PLAYER_LOGOUT the game has already cleared XP and rested XP
+-- (it answers 0), so the last real reading is kept and only the logout time is noted.
+local function Snapshot(atLogout)
+    if loggedOut then return end
     local name = FullName("player")
     if not name then return end
     local key = norm(name)
@@ -236,13 +240,23 @@ local function Snapshot()
             changed = true
         end
     end
+    if atLogout then
+        if c.rested then c.restedAt = GetServerTime() end -- counted forward from here while logged out
+        return
+    end
     local _, class = UnitClass("player")
     set("class", class)
     set("level", UnitLevel("player"))
-    set("xp", UnitXP("player"))
-    set("xpmax", UnitXPMax("player"))
-    set("rested", GetXPExhaustion and (GetXPExhaustion() or 0) or nil) -- nil from the game means none
-    set("resting", IsResting and (IsResting() and 1 or 0) or nil)
+    -- XP needed for a level is never 0 while the game's figures are real; when it is,
+    -- XP and rested XP are blank too and the last real reading stands.
+    local xpmax = plain(UnitXPMax("player"))
+    if type(xpmax) == "number" and xpmax > 0 then
+        set("xp", UnitXP("player"))
+        set("xpmax", xpmax)
+        set("rested", GetXPExhaustion and (GetXPExhaustion() or 0) or nil) -- nil from the game means none
+        set("resting", IsResting and (IsResting() and 1 or 0) or nil)
+        if c.rested then c.restedAt = GetServerTime() end -- server clock, so the partner's PC can count from it
+    end
     local ok, group, guideName, step, steps, cfg = pcall(ReadRXP)
     if ok then
         if c.group ~= group or c.guide ~= guideName or c.cfg ~= cfg then
@@ -255,7 +269,6 @@ local function Snapshot()
     if changed or not c.rev then
         c.rev = time()
         c.seen = time()
-        c.restedAt = GetServerTime() -- server clock, so the partner's PC can count from it
         dirty = true
         Changed()
     end
@@ -917,7 +930,7 @@ local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
 events:SetScript("OnEvent", function(_, event, ...)
     if event == "PLAYER_LOGIN" then
-        restChecked = false
+        restChecked, loggedOut = false, false
         InitDB()
         if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
             C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
@@ -988,7 +1001,8 @@ events:SetScript("OnEvent", function(_, event, ...)
         Snapshot()
         Flush()
     elseif event == "PLAYER_LOGOUT" then
-        Snapshot() -- the saved copy ends on the final reading
+        Snapshot(true) -- keeps the last real reading, notes the logout time
+        loggedOut = true
     elseif event == "BN_FRIEND_INFO_CHANGED" or event == "GROUP_ROSTER_UPDATE" then
         if not partner and time() - lastTry >= 5 then
             lastTry = time()

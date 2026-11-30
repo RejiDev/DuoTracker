@@ -628,6 +628,36 @@ def rested_xp():
     check("no Lua errors", not errs, "; ".join(errs[:3]))
 
 
+def logout_keeps_readings():
+    """At logout the game has already cleared XP and rested XP; the saved copy must keep the real figures,
+    and an alt on the same PC is counted forward while another character is played, as Altoholic does."""
+    print("Logging out keeps the last real reading")
+    reji = Player("Reji", "current", "Reji#1111", 101)
+    reji.play("Reji Planty", "WARRIOR", 20, 9352, 23200)
+    reji.g.player.rested, reji.g.player.resting = 4640, True
+    reji.login()
+    reji.lua.eval("advance")(60)
+    out_at = reji.lua.eval("GetServerTime")()
+    p = reji.g.player
+    p.xp, p.xpmax, p.rested, p.resting = 0, 0, None, False  # what the game answers during PLAYER_LOGOUT
+    reji.lua.eval("fire")("PLAYER_LOGOUT")
+    c = reji.char("rejiplanty")
+    got = (c.xp, c.xpmax, c.rested, c.resting)
+    check("the saved copy keeps XP, rested XP and the inn", got == (9352, 23200, 4640, 1), "got %r" % (got,))
+    check("and counts from the moment of logout", c.restedAt == out_at, "%r vs %r" % (c.restedAt, out_at))
+    reji.play("Holy Cowabunga", "DRUID", 27, 100, 38900)
+    reji.g.player.rested, reji.g.player.resting = 0, False
+    reji.login()
+    reji.lua.eval("advance")(8 * 3600)
+    got = tuple(reji.ns.RestedPercent(reji.char("rejiplanty")))
+    check("8 hours later, playing another character, the alt shows ~25% rested", got == (25, True), "got %r" % (got,))
+    c = reji.char("holycowabunga")
+    check("the character being played still reads the game", c.xpmax == 38900 and c.xp == 100,
+          "got %r" % ((c.xp, c.xpmax),))
+    errs = reji.errors()
+    check("no Lua errors", not errs, "; ".join(errs[:3]))
+
+
 def party_on_unpaired_alt():
     """Mark joins Reji's party on an alt that isn't in any pair: his BattleTag identifies him."""
     print("Partner in the party on an unpaired, private alt")
@@ -654,6 +684,7 @@ def main():
     private_characters()
     party_on_unpaired_alt()
     rested_xp()
+    logout_keeps_readings()
     print()
     if FAILURES:
         print("%d check(s) failed." % len(FAILURES))
