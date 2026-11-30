@@ -20,7 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADDON = os.path.join(ROOT, "DuoTracker")
 # Versions players may still be running, by the commit that released them.
 OLD_VERSIONS = {"1.6.1": "48961e0", "1.7.0": "0e9e8a9", "1.8.0": "3097c76", "1.9.0": "5e6d839",
-                "1.10.0": "0827575"}
+                "1.10.0": "0827575", "1.11.0": "514d114", "1.11.1": "368c7d8"}
 
 FAKE_WOW = r"""
 local clock = 1800000000
@@ -667,7 +667,7 @@ def logout_keeps_readings():
 
 def gold_and_professions():
     """The one-screen overview shows each character's gold and main professions, also from an older partner."""
-    for mark_version in ("current", "1.9.0"):
+    for mark_version in ("current", "1.9.0", "1.11.1"):
         print("Gold and professions, Mark on %s" % mark_version)
         reji, mark = start("current", mark_version)
         mark.g.player.gold = 155125
