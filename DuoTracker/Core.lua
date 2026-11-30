@@ -230,6 +230,8 @@ local function Snapshot()
     set("level", UnitLevel("player"))
     set("xp", UnitXP("player"))
     set("xpmax", UnitXPMax("player"))
+    set("rested", GetXPExhaustion and (GetXPExhaustion() or 0) or nil) -- nil from the game means none
+    set("resting", IsResting and (IsResting() and 1 or 0) or nil)
     local ok, group, guideName, step, steps, cfg = pcall(ReadRXP)
     if ok then
         if c.group ~= group or c.guide ~= guideName or c.cfg ~= cfg then
@@ -242,6 +244,7 @@ local function Snapshot()
     if changed or not c.rev then
         c.rev = time()
         c.seen = time()
+        c.restedAt = GetServerTime() -- server clock, so the partner's PC can count from it
         dirty = true
         Changed()
     end
@@ -386,6 +389,25 @@ function ns.XPPercent(c)
     return 0
 end
 
+-- Rested XP grows 5% of a level per 8 hours in an inn or city, a quarter of
+-- that elsewhere, up to one and a half levels. A character not being played
+-- right now is counted forward from when its rested XP was last read.
+local REST_PER_SECOND = 0.05 / (8 * 3600)
+
+function ns.RestedNow(c)
+    if not (c and c.rested and c.xpmax and c.xpmax > 0) then return nil end
+    if c == me or not c.restedAt then return c.rested end
+    local elapsed = math.max(0, GetServerTime() - c.restedAt)
+    local rate = REST_PER_SECOND * (c.resting == 1 and 1 or 0.25)
+    return math.min(c.xpmax * 1.5, math.max(c.rested, math.floor(c.rested + elapsed * c.xpmax * rate)))
+end
+
+-- Rested XP as a percentage of the character's current level, or nil when unknown.
+function ns.RestedPercent(c)
+    local r = ns.RestedNow(c)
+    return r and math.floor(r / c.xpmax * 100 + 0.5)
+end
+
 local function SummaryLines()
     local i = ns.PairIndexFor(me)
     if not i then return nil end
@@ -493,7 +515,7 @@ end
 local function BuildStatus(key, c)
     return table.concat({ "S", esc(key), esc(c.name), esc(c.class), c.level or 0, c.xp or 0,
         c.xpmax or 0, esc(c.group), esc(c.guide), c.step or 0, c.steps or 0, esc(c.cfg),
-        c.rev or 0 }, "~")
+        c.rev or 0, c.rested or "", c.resting or "", c.restedAt or "" }, "~") -- 14-16 from 1.11.0; older versions ignore them
 end
 
 local function EncodeIds(ids, gq)
@@ -596,6 +618,7 @@ local function Handle(text, from)
         if c.steps == 0 then c.steps = nil end
         c.cfg = nilIfEmpty(unesc(f[12]))
         c.rev = tonumber(f[13])
+        c.rested, c.resting, c.restedAt = tonumber(f[14]), tonumber(f[15]), tonumber(f[16])
         c.synced = time()
         AfterSync()
     elseif ns.handlers[kind] then

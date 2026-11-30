@@ -19,7 +19,8 @@ from lupa import lua51
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADDON = os.path.join(ROOT, "DuoTracker")
 # Versions players may still be running, by the commit that released them.
-OLD_VERSIONS = {"1.6.1": "48961e0", "1.7.0": "0e9e8a9", "1.8.0": "3097c76", "1.9.0": "5e6d839"}
+OLD_VERSIONS = {"1.6.1": "48961e0", "1.7.0": "0e9e8a9", "1.8.0": "3097c76", "1.9.0": "5e6d839",
+                "1.10.0": "0827575"}
 
 FAKE_WOW = r"""
 local clock = 1800000000
@@ -127,6 +128,8 @@ function UnitRace(unit) return "Orc", "Orc", 2 end
 function UnitLevel(unit) return player.level end
 function UnitXP(unit) return player.xp end
 function UnitXPMax(unit) return player.xpmax end
+function GetXPExhaustion() return player.rested end
+function IsResting() return player.resting == true end
 function GetProfessions() return nil end
 C_ChatInfo = {
     RegisterAddonMessagePrefix = function() return true end,
@@ -563,6 +566,51 @@ def private_characters():
         check("%s's addon raised no Lua errors" % p.name, not errs, "; ".join(errs[:3]))
 
 
+def rested_xp():
+    """Reji logs out in an inn with rested XP; Mark sees it, and sees it grow while Reji is away."""
+    print("Rested XP")
+    reji_char = ("Reji Planty", "WARRIOR", 20, 9352, 23200)
+    reji = Player("Reji", "current", "Reji#1111", 101)
+    mark = Player("Mark", "current", "Mark#2222", 202)
+    mark.g.skew = -500  # Mark's PC clock is wrong; the estimate must not care
+    reji.play(*reji_char)
+    reji.g.player.rested, reji.g.player.resting = 4640, True  # 20% of a level
+    mark.play("Marjorie Dawes", "ROGUE", 18, 13961, 19400)
+    reji.login()
+    mark.login()
+    connect(reji, mark, reji_char[0], "Marjorie Dawes")
+    run(reji, mark, 30)
+    c = mark.char("rejiplanty")
+    check("Mark gets Reji's rested XP", c is not None and c.rested == 4640, "got %r" % (c and c.rested))
+    check("Reji's own window shows 20% rested", reji.ns.RestedPercent(reji.char("rejiplanty")) == 20,
+          str(reji.ns.RestedPercent(reji.char("rejiplanty"))))
+    def away(seconds):
+        """Reji is logged off: time passes on both PCs and nothing goes between them."""
+        for p in (reji, mark):
+            p.g.link.online = False
+        for p in (reji, mark):
+            p.lua.eval("advance")(seconds)
+        for p in (reji, mark):
+            p.g.link.online = True
+            p.lua.eval("fire")("BN_FRIEND_INFO_CHANGED")  # what the game fires when a friend comes online
+    away(8 * 3600)  # Reji is logged out in the inn for 8 hours
+    check("after 8 hours in an inn Mark sees 25% rested", mark.ns.RestedPercent(c) == 25,
+          str(mark.ns.RestedPercent(c)))
+    away(30 * 24 * 3600)
+    check("rested XP stops at one and a half levels", mark.ns.RestedNow(c) == 23200 * 1.5, str(mark.ns.RestedNow(c)))
+    reji.g.player.rested, reji.g.player.resting = None, False  # used it all up, out in the world
+    run(reji, mark, 30)
+    check("rested XP used up shows as none", mark.ns.RestedPercent(c) == 0, str(mark.ns.RestedPercent(c)))
+    away(8 * 3600)
+    check("8 hours logged out outside an inn adds a quarter as much", mark.ns.RestedNow(c) == 290,
+          str(mark.ns.RestedNow(c)))
+    mark.ns.ToggleUI()
+    err = mark.db().sync.refreshError
+    check("Mark's window draws with rested XP", err is None, str(err and err.err))
+    errs = reji.errors() + mark.errors()
+    check("no Lua errors", not errs, "; ".join(errs[:3]))
+
+
 def party_on_unpaired_alt():
     """Mark joins Reji's party on an alt that isn't in any pair: his BattleTag identifies him."""
     print("Partner in the party on an unpaired, private alt")
@@ -588,6 +636,7 @@ def main():
     pair_editing()
     private_characters()
     party_on_unpaired_alt()
+    rested_xp()
     print()
     if FAILURES:
         print("%d check(s) failed." % len(FAILURES))

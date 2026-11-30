@@ -195,7 +195,10 @@ end
 
 local function LevelText(c, name)
     if name == "" then return "Click to choose" end
-    return c and c.level and ("Level " .. c.level) or "Not seen yet"
+    if not (c and c.level) then return "Not seen yet" end
+    local rested = ns.RestedPercent(c)
+    if rested and rested > 0 then return "Level " .. c.level .. ", |cff6fa8ff" .. rested .. "% rested|r" end
+    return "Level " .. c.level
 end
 
 ------------------------------------------------------------------------
@@ -360,10 +363,15 @@ local function XPBar(row)
     track:SetSize(BAR_W, 5)
     local fill = row:CreateTexture(nil, "OVERLAY")
     fill:SetHeight(5)
+    local rested = row:CreateTexture(nil, "OVERLAY")
+    rested:SetHeight(5)
+    rested:SetColorTexture(0.44, 0.66, 1, 0.55)
+    fill.track, fill.rested = track, rested
     return track, fill
 end
 
-local function SetXPBar(fill, c)
+-- fromRight: the bar fills right to left (your side of the overview).
+local function SetXPBar(fill, c, fromRight)
     local pct = ns.XPPercent(c)
     if pct <= 0 then
         fill:Hide()
@@ -372,6 +380,18 @@ local function SetXPBar(fill, c)
         fill:SetWidth(math.max(1, BAR_W * pct / 100))
         local r, g, b = ClassColor(c)
         fill:SetColorTexture(r, g, b, 1)
+    end
+    -- Rested XP shows as a pale blue stretch after the XP, as in the game's own bar.
+    local restedPct = math.min(ns.RestedPercent(c) or 0, 100 - pct)
+    local rested = fill.rested
+    if restedPct <= 0 then
+        rested:Hide()
+    else
+        rested:Show()
+        rested:ClearAllPoints()
+        local side = fromRight and "RIGHT" or "LEFT"
+        rested:SetPoint(side, fill.track, side, (fromRight and -1 or 1) * BAR_W * pct / 100, 0)
+        rested:SetWidth(math.max(1, BAR_W * restedPct / 100))
     end
 end
 
@@ -417,7 +437,7 @@ local function BuildOverview()
             row.youName:SetText(r.youName ~= "" and r.youLabel or "Not set")
             row.youName:SetTextColor(ClassColor(r.you, r.youClass))
             row.youLevel:SetText(LevelText(r.you, r.youName))
-            SetXPBar(row.youFill, r.you)
+            SetXPBar(row.youFill, r.you, true)
             row.themName:SetText(r.themName ~= "" and r.themLabel or "Not set")
             row.themName:SetTextColor(ClassColor(r.them, r.themClass))
             row.themLevel:SetText(LevelText(r.them, r.themName))
