@@ -28,6 +28,7 @@ local partner            -- { kind = "BN", id = n } or { kind = "PARTY" }
 local queue, inbox = {}, {}
 local msgSeq = math.random(1, 90000)
 local dirty = false
+local restChecked = false -- the first reading of this session has been compared with the count
 local helloAt = 0
 local summaryShown
 local lastTry = 0
@@ -213,6 +214,16 @@ local function Snapshot()
     local key = norm(name)
     local c = db.chars[key] or {}
     db.chars[key] = c
+    if not restChecked then
+        -- First reading this session: how close was the count made while logged out?
+        restChecked = true
+        local counted = c.restedAt and ns.RestedEstimate(c)
+        local actual = GetXPExhaustion and plain(GetXPExhaustion() or 0)
+        if counted and actual and (c.xpmax or 0) > 0 then
+            db.sync.restCheck = { at = time(), name = name, counted = counted, actual = actual,
+                hours = math.floor((GetServerTime() - c.restedAt) / 360) / 10 }
+        end
+    end
     me = c
     c.mine = true
     c.name = name
@@ -394,18 +405,26 @@ end
 -- right now is counted forward from when its rested XP was last read.
 local REST_PER_SECOND = 0.05 / (8 * 3600)
 
-function ns.RestedNow(c)
+-- Rested XP counted forward from the last reading, as if the character were logged out since.
+function ns.RestedEstimate(c)
     if not (c and c.rested and c.xpmax and c.xpmax > 0) then return nil end
-    if c == me or not c.restedAt then return c.rested end
+    if not c.restedAt then return c.rested end
     local elapsed = math.max(0, GetServerTime() - c.restedAt)
     local rate = REST_PER_SECOND * (c.resting == 1 and 1 or 0.25)
     return math.min(c.xpmax * 1.5, math.max(c.rested, math.floor(c.rested + elapsed * c.xpmax * rate)))
 end
 
--- Rested XP as a percentage of the character's current level, or nil when unknown.
+-- Rested XP now, and whether it was counted rather than read from the game.
+function ns.RestedNow(c)
+    if c == me then return c.rested, false end
+    local r = ns.RestedEstimate(c)
+    return r, r ~= nil and r ~= c.rested
+end
+
+-- Rested XP as a percentage of the character's current level (nil when unknown), and whether it was counted.
 function ns.RestedPercent(c)
-    local r = ns.RestedNow(c)
-    return r and math.floor(r / c.xpmax * 100 + 0.5)
+    local r, counted = ns.RestedNow(c)
+    return r and math.floor(r / c.xpmax * 100 + 0.5), counted
 end
 
 local function SummaryLines()
@@ -771,6 +790,11 @@ function ns.SyncReport()
                 (d.detail and (" [" .. d.detail .. "]") or "") .. "."
         end
     end
+    local rc = st.restCheck
+    if rc then
+        lines[#lines + 1] = "Rested XP at " .. rc.name .. "'s last login, after " .. rc.hours .. "h away: counted " ..
+            rc.counted .. ", game says " .. rc.actual .. "."
+    end
     for _, line in ipairs(ns.PairsReport()) do lines[#lines + 1] = line end
     if ns.ShareReport then lines[#lines + 1] = ns.ShareReport() end
     if st.handlerError then
@@ -893,6 +917,7 @@ local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
 events:SetScript("OnEvent", function(_, event, ...)
     if event == "PLAYER_LOGIN" then
+        restChecked = false
         InitDB()
         if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
             C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
@@ -901,7 +926,7 @@ events:SetScript("OnEvent", function(_, event, ...)
         SLASH_DUOTRACKER2 = "/duotracker"
         SlashCmdList["DUOTRACKER"] = Slash
         for _, e in ipairs({ "BN_CHAT_MSG_ADDON", "CHAT_MSG_ADDON", "QUEST_TURNED_IN", "PLAYER_LEVEL_UP",
-            "BN_FRIEND_INFO_CHANGED", "GROUP_ROSTER_UPDATE" }) do
+            "BN_FRIEND_INFO_CHANGED", "GROUP_ROSTER_UPDATE", "PLAYER_UPDATE_RESTING", "UPDATE_EXHAUSTION", "PLAYER_LOGOUT" }) do
             pcall(events.RegisterEvent, events, e)
         end
         Snapshot()
@@ -958,6 +983,12 @@ events:SetScript("OnEvent", function(_, event, ...)
             Snapshot()
             Flush()
         end)
+    elseif event == "PLAYER_UPDATE_RESTING" or event == "UPDATE_EXHAUSTION" then
+        -- Right away: a player can walk into an inn and log out within seconds.
+        Snapshot()
+        Flush()
+    elseif event == "PLAYER_LOGOUT" then
+        Snapshot() -- the saved copy ends on the final reading
     elseif event == "BN_FRIEND_INFO_CHANGED" or event == "GROUP_ROSTER_UPDATE" then
         if not partner and time() - lastTry >= 5 then
             lastTry = time()

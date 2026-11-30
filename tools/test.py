@@ -582,8 +582,8 @@ def rested_xp():
     run(reji, mark, 30)
     c = mark.char("rejiplanty")
     check("Mark gets Reji's rested XP", c is not None and c.rested == 4640, "got %r" % (c and c.rested))
-    check("Reji's own window shows 20% rested", reji.ns.RestedPercent(reji.char("rejiplanty")) == 20,
-          str(reji.ns.RestedPercent(reji.char("rejiplanty"))))
+    check("Reji's own window shows 20% rested", reji.ns.RestedPercent(reji.char("rejiplanty"))[0] == 20,
+          str(reji.ns.RestedPercent(reji.char("rejiplanty"))[0]))
     def away(seconds):
         """Reji is logged off: time passes on both PCs and nothing goes between them."""
         for p in (reji, mark):
@@ -594,16 +594,33 @@ def rested_xp():
             p.g.link.online = True
             p.lua.eval("fire")("BN_FRIEND_INFO_CHANGED")  # what the game fires when a friend comes online
     away(8 * 3600)  # Reji is logged out in the inn for 8 hours
-    check("after 8 hours in an inn Mark sees 25% rested", mark.ns.RestedPercent(c) == 25,
-          str(mark.ns.RestedPercent(c)))
+    check("Reji's own figure is read from the game, not counted", reji.ns.RestedPercent(reji.char("rejiplanty"))[1] is False)
+    check("after 8 hours in an inn Mark sees 25% rested", mark.ns.RestedPercent(c)[0] == 25,
+          str(mark.ns.RestedPercent(c)[0]))
+    check("and knows it was counted", mark.ns.RestedPercent(c)[1] is True)
     away(30 * 24 * 3600)
-    check("rested XP stops at one and a half levels", mark.ns.RestedNow(c) == 23200 * 1.5, str(mark.ns.RestedNow(c)))
+    check("rested XP stops at one and a half levels", mark.ns.RestedNow(c)[0] == 23200 * 1.5, str(mark.ns.RestedNow(c)[0]))
     reji.g.player.rested, reji.g.player.resting = None, False  # used it all up, out in the world
     run(reji, mark, 30)
-    check("rested XP used up shows as none", mark.ns.RestedPercent(c) == 0, str(mark.ns.RestedPercent(c)))
+    check("rested XP used up shows as none", mark.ns.RestedPercent(c)[0] == 0, str(mark.ns.RestedPercent(c)[0]))
     away(8 * 3600)
-    check("8 hours logged out outside an inn adds a quarter as much", mark.ns.RestedNow(c) == 290,
-          str(mark.ns.RestedNow(c)))
+    check("8 hours logged out outside an inn adds a quarter as much", mark.ns.RestedNow(c)[0] == 290,
+          str(mark.ns.RestedNow(c)[0]))
+    # Reji walks into an inn and logs out a second later: the inn rate must still apply.
+    reji.g.player.rested = 1000
+    run(reji, mark, 30)
+    reji.g.player.resting = True
+    reji.lua.eval("fire")("PLAYER_UPDATE_RESTING")
+    run(reji, mark, 1)
+    reji.lua.eval("fire")("PLAYER_LOGOUT")
+    away(8 * 3600)
+    check("logging out right after walking into an inn counts at the inn rate", mark.ns.RestedNow(c)[0] == 1000 + 1160,
+          str(mark.ns.RestedNow(c)[0]))
+    reji.g.player.rested = 2500  # what the game says when Reji logs back in
+    reji.lua.eval("fire")("PLAYER_LOGIN")
+    report = " / ".join(reji.ns.SyncReport().values())
+    check("/duo sync compares the counted rested XP with the game's", "counted 2160" in report and "game says 2500" in report,
+          report)
     mark.ns.ToggleUI()
     err = mark.db().sync.refreshError
     check("Mark's window draws with rested XP", err is None, str(err and err.err))

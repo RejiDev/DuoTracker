@@ -195,10 +195,7 @@ end
 
 local function LevelText(c, name)
     if name == "" then return "Click to choose" end
-    if not (c and c.level) then return "Not seen yet" end
-    local rested = ns.RestedPercent(c)
-    if rested and rested > 0 then return "Level " .. c.level .. ", |cff6fa8ff" .. rested .. "% rested|r" end
-    return "Level " .. c.level
+    return c and c.level and ("Level " .. c.level) or "Not seen yet"
 end
 
 ------------------------------------------------------------------------
@@ -366,7 +363,9 @@ local function XPBar(row)
     local rested = row:CreateTexture(nil, "OVERLAY")
     rested:SetHeight(5)
     rested:SetColorTexture(0.44, 0.66, 1, 0.55)
-    fill.track, fill.rested = track, rested
+    local label = FS(row, "GameFontHighlightSmall", "CENTER")
+    label:SetTextColor(0.44, 0.66, 1)
+    fill.track, fill.rested, fill.label = track, rested, label
     return track, fill
 end
 
@@ -382,7 +381,17 @@ local function SetXPBar(fill, c, fromRight)
         fill:SetColorTexture(r, g, b, 1)
     end
     -- Rested XP shows as a pale blue stretch after the XP, as in the game's own bar.
-    local restedPct = math.min(ns.RestedPercent(c) or 0, 100 - pct)
+    local full, counted = ns.RestedPercent(c)
+    local label = fill.label
+    label:ClearAllPoints()
+    if fromRight then
+        label:SetPoint("RIGHT", fill.track, "LEFT", -6, 0)
+    else
+        label:SetPoint("LEFT", fill.track, "RIGHT", 6, 0)
+    end
+    -- "~" marks a figure counted forward while the character is logged out.
+    label:SetText((full and full > 0) and ((counted and "~" or "") .. full .. "% rested") or "")
+    local restedPct = math.min(full or 0, 100 - pct)
     local rested = fill.rested
     if restedPct <= 0 then
         rested:Hide()
