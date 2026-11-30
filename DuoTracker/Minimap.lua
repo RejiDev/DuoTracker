@@ -2,8 +2,7 @@
 local ADDON, ns = ...
 
 local ICON = "Interface\\AddOns\\DuoTracker\\icon"
-local DOT = "Interface\\AddOns\\DuoTracker\\dot"
-local button, dot, viaLib
+local button, viaLib
 
 local function OnClick(_, mouseButton)
     if mouseButton == "RightButton" then
@@ -23,14 +22,6 @@ local function FillTooltip(tt)
     end
     if ns.updateAvailable then tt:AddLine("Update available: " .. ns.updateAvailable, 0.95, 0.63, 0.33) end
     tt:AddLine("Left-click to open. Right-click to sync now.", 0.71, 0.65, 0.55)
-end
-
--- Orange dot when the character you're on is behind.
-function ns.UpdateBadge()
-    if not dot then return end
-    local i = ns.PairIndexFor(ns.db.chars[ns.PlayerKey()])
-    local r = i and ns.Compare(i)
-    if r and (r.status == "you" or r.status == "mixed") then dot:Show() else dot:Hide() end
 end
 
 function ns.ShowMinimapButton(show)
@@ -74,13 +65,5 @@ function ns.CreateMinimapButton()
         end)
         button:SetScript("OnLeave", function() GameTooltip:Hide() end)
         if db.minimap.hide then button:Hide() end
-    end
-    if button then
-        dot = button:CreateTexture(nil, "OVERLAY", nil, 7)
-        dot:SetTexture(DOT)
-        dot:SetSize(12, 12)
-        dot:SetPoint("TOPRIGHT", button, "TOPRIGHT", 0, 0)
-        dot:Hide()
-        ns.UpdateBadge()
     end
 end

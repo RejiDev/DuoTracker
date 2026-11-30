@@ -130,7 +130,16 @@ function UnitXP(unit) return player.xp end
 function UnitXPMax(unit) return player.xpmax end
 function GetXPExhaustion() return player.rested end
 function IsResting() return player.resting == true end
-function GetProfessions() return nil end
+function GetProfessions()
+    if not player.profs then return nil end
+    local t = {}
+    for i = 1, #player.profs do t[i] = i end
+    return (table.unpack or unpack)(t)
+end
+function GetProfessionInfo(i)
+    local p = player.profs[i]
+    return p[1], nil, p[2], p[3]
+end
 C_ChatInfo = {
     RegisterAddonMessagePrefix = function() return true end,
     SendAddonMessage = function(prefix, text, channel)
@@ -344,7 +353,7 @@ def sync_pair(version_a, version_b, transport="bn", break_mark_refresh=False):
                                                 ", Mark's window refresh broken" if break_mark_refresh else ""))
     reji, mark = start(version_a, version_b, transport)
     if break_mark_refresh:
-        mark.ns.UpdateBadge = mark.lua.eval("function() error('refresh broke') end")
+        mark.ns.RefreshUI = mark.lua.eval("function() error('refresh broke') end")
 
     check("Reji sees Mark's character after logging in", xp_of(reji, "marjoriedawes") == (18, 13961),
           "got %r" % (xp_of(reji, "marjoriedawes"),))
@@ -377,18 +386,16 @@ def sync_pair(version_a, version_b, transport="bn", break_mark_refresh=False):
             errs = p.errors()
             check("%s's addon raised no Lua errors" % p.name, not errs, "; ".join(errs[:3]))
     for p in (reji, mark):
-        if p.version == "current":
+        if p.version == "current" and not (break_mark_refresh and p is mark):
             p.ns.ToggleUI()
-            for tab in ("overview", "gear", "profs", "gold", "notes"):
-                p.ns.ShowTab(tab)
-            p.ns.ShowTab("overview")
+            p.ns.RefreshUI()
             opened = p.lua.eval("function(ns) return pcall(function() ns.OpenPicker(nil, 1, 1, true); "
                                 "ns.OpenPicker(nil, 1, 2, false); ns.RefreshUI() end) end")(p.ns)
             opened = opened if isinstance(opened, tuple) else (opened,)
             check("%s's character picker opens for both sides" % p.name, opened[0] is True, str(opened))
             err = p.db().sync.refreshError
             if not break_mark_refresh or p is reji:
-                check("%s's window draws every tab" % p.name, err is None, str(err and err.err))
+                check("%s's window draws" % p.name, err is None, str(err and err.err))
             st = p.db().sync
             check("%s's addon recorded the last message in" % p.name, st.lastIn is not None)
             drops = [k for k in st.drops] if st.drops else []
@@ -658,6 +665,26 @@ def logout_keeps_readings():
     check("no Lua errors", not errs, "; ".join(errs[:3]))
 
 
+def gold_and_professions():
+    """The one-screen overview shows each character's gold and main professions, also from an older partner."""
+    for mark_version in ("current", "1.9.0"):
+        print("Gold and professions, Mark on %s" % mark_version)
+        reji, mark = start("current", mark_version)
+        mark.g.player.gold = 155125
+        mark.lua.execute('player.profs = { { "Leatherworking", 114, 150 }, { "Skinning", 87, 150 }, { "Cooking", 27, 75 } }')
+        mark.lua.eval("fire")("PLAYER_MONEY")
+        mark.lua.eval("fire")("SKILL_LINES_CHANGED")
+        run(reji, mark, 90)
+        line = reji.ns.ExtraLine(reji.char("marjoriedawes"))
+        check("Reji sees Mark's gold and main professions", line == "15g 51s · Leatherworking 114 · Skinning 87",
+              "got %r" % line)
+        reji.ns.ToggleUI()
+        err = reji.db().sync.refreshError
+        check("the window draws with them", err is None, str(err and err.err))
+        errs = reji.errors() + mark.errors()
+        check("no Lua errors", not errs, "; ".join(errs[:3]))
+
+
 def party_on_unpaired_alt():
     """Mark joins Reji's party on an alt that isn't in any pair: his BattleTag identifies him."""
     print("Partner in the party on an unpaired, private alt")
@@ -685,6 +712,7 @@ def main():
     party_on_unpaired_alt()
     rested_xp()
     logout_keeps_readings()
+    gold_and_professions()
     print()
     if FAILURES:
         print("%d check(s) failed." % len(FAILURES))

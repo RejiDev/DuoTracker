@@ -103,10 +103,10 @@ local function nilIfEmpty(s)
     return s
 end
 
--- Redraws the window and minimap dot. A drawing error is recorded and never
+-- Redraws the window. A drawing error is recorded and never
 -- stops the caller, so it can't hold up reading or syncing the character.
 local function Changed()
-    for _, name in ipairs({ "RefreshUI", "UpdateBadge" }) do
+    for _, name in ipairs({ "RefreshUI" }) do
         local refresh = ns[name] or function() end
         local ok, err = pcall(refresh)
         if not ok and db then db.sync.refreshError = { at = time(), err = tostring(err) } end
@@ -170,45 +170,6 @@ function ns.PlayerKey()
     return norm(FullName("player"))
 end
 
-local function ReadRXP()
-    local R, cd = _G.RXP, _G.RXPCData
-    local group, name, step, steps
-    if type(R) == "table" and type(R.currentGuide) == "table" and not R.currentGuide.empty then
-        local guide = R.currentGuide
-        group, name = guide.group, guide.name
-        if type(guide.steps) == "table" then steps = #guide.steps end
-        if type(R.GetGuideProgress) == "function" then
-            local ok, s = pcall(R.GetGuideProgress)
-            if ok then step = tonumber(s) end
-        end
-    end
-    if type(cd) == "table" then
-        name = name or cd.currentGuideName
-        group = group or cd.currentGuideGroup
-        step = step or tonumber(cd.currentStep)
-    end
-    local cfg
-    local profile = type(R) == "table" and type(R.settings) == "table" and R.settings.profile
-    if type(profile) == "table" then
-        local parts = {}
-        if profile.xprate ~= nil then parts[#parts + 1] = "XP rate " .. tostring(profile.xprate) end
-        if profile.enableGroupQuests ~= nil then
-            parts[#parts + 1] = "group quests " .. (profile.enableGroupQuests and "on" or "off")
-        end
-        if type(profile.dungeons) == "table" then
-            local d = {}
-            for k, v in pairs(profile.dungeons) do
-                if v then d[#d + 1] = tostring(k) end
-            end
-            table.sort(d)
-            parts[#parts + 1] = "dungeons " .. (#d > 0 and table.concat(d, "+") or "none")
-        end
-        cfg = table.concat(parts, " / ")
-    end
-    return type(group) == "string" and group or nil, type(name) == "string" and name or nil,
-        step, steps, nilIfEmpty(cfg)
-end
-
 -- atLogout: during PLAYER_LOGOUT the game has already cleared XP and rested XP
 -- (it answers 0), so the last real reading is kept and only the logout time is noted.
 local function Snapshot(atLogout)
@@ -256,15 +217,6 @@ local function Snapshot(atLogout)
         set("rested", GetXPExhaustion and (GetXPExhaustion() or 0) or nil) -- nil from the game means none
         set("resting", IsResting and (IsResting() and 1 or 0) or nil)
         if c.rested then c.restedAt = GetServerTime() end -- server clock, so the partner's PC can count from it
-    end
-    local ok, group, guideName, step, steps, cfg = pcall(ReadRXP)
-    if ok then
-        if c.group ~= group or c.guide ~= guideName or c.cfg ~= cfg then
-            c.group, c.guide, c.cfg = group, guideName, cfg
-            changed = true
-        end
-        if step then set("step", step) end
-        if steps then set("steps", steps) end
     end
     if changed or not c.rev then
         c.rev = time()
@@ -362,31 +314,7 @@ function ns.Compare(index)
         youLabel = youLabel, themLabel = themLabel, youLong = youLong, themLong = themLong,
         youClass = ClassOf(a, nameA), themClass = ClassOf(b, nameB),
         youColumn = columnA, themColumn = columnB,
-        status = "nodata",
     }
-    if not (a and b and a.level and b.level) then return r end
-    local youBehind, themBehind = false, false
-    if a.level < b.level then youBehind = true elseif b.level < a.level then themBehind = true end
-    if a.guide and b.guide then
-        if a.guide == b.guide and (a.group or "") == (b.group or "") then
-            r.sameGuide = true
-            if a.step and b.step then
-                if a.step < b.step then youBehind = true elseif b.step < a.step then themBehind = true end
-            end
-        else
-            r.guideDiff = true
-        end
-    end
-    if a.cfg and b.cfg and a.cfg ~= b.cfg then r.cfgDiff = true end
-    if youBehind and themBehind then
-        r.status = "mixed"
-    elseif youBehind then
-        r.status = "you"
-    elseif themBehind then
-        r.status = "them"
-    else
-        r.status = "ok"
-    end
     return r
 end
 
@@ -445,27 +373,14 @@ local function SummaryLines()
     if not i then return nil end
     local r = ns.Compare(i)
     local lines = {}
-    if r.status == "nodata" then
+    local a, b = r.you, r.them
+    if not (a and b and a.level and b.level) then
         local other = r.themName ~= "" and r.themLong or "your partner's character"
         lines[1] = "No data for " .. other .. " yet. It syncs when you're both online."
         return lines
     end
-    lines[1] = r.youLong .. " and " .. r.themLong .. ", synced " .. ns.Ago(r.them.synced):lower() .. "."
-    local a, b = r.you, r.them
-    local detail = "level " .. a.level .. " vs " .. b.level
-    if r.sameGuide and a.step and b.step then
-        detail = detail .. ", guide step " .. a.step .. " vs " .. b.step
-    end
-    local head = ({
-        you = "|cfff2a154You're behind:|r ",
-        them = "|cffa9c8fa" .. ns.PartnerLabel() .. " is behind:|r ",
-        mixed = "|cffffe066You're each behind on something:|r ",
-        ok = "|cff7fd1c2In step:|r ",
-    })[r.status]
-    lines[#lines + 1] = head .. detail .. "."
-    if r.guideDiff then
-        lines[#lines + 1] = "You're on different RestedXP guides, so steps can't be compared."
-    end
+    lines[1] = r.youLong .. " (level " .. a.level .. ") and " .. r.themLong .. " (level " .. b.level .. "), synced " ..
+        ns.Ago(b.synced):lower() .. "."
     lines[#lines + 1] = "|cffa3abb8Type /duo to see all pairs.|r"
     return lines
 end
@@ -546,7 +461,7 @@ end
 
 local function BuildStatus(key, c)
     return table.concat({ "S", esc(key), esc(c.name), esc(c.class), c.level or 0, c.xp or 0,
-        c.xpmax or 0, esc(c.group), esc(c.guide), c.step or 0, c.steps or 0, esc(c.cfg),
+        c.xpmax or 0, "", "", 0, 0, "", -- 8-12 held guide and step until 1.12.0; kept empty for older versions
         c.rev or 0, c.rested or "", c.resting or "", c.restedAt or "" }, "~") -- 14-16 from 1.11.0; older versions ignore them
 end
 
@@ -644,11 +559,7 @@ local function Handle(text, from)
         db.chars[key] = c
         c.name, c.class = unesc(f[3]), nilIfEmpty(unesc(f[4]))
         c.level, c.xp, c.xpmax = tonumber(f[5]), tonumber(f[6]), tonumber(f[7])
-        c.group, c.guide = nilIfEmpty(unesc(f[8])), nilIfEmpty(unesc(f[9]))
-        c.step, c.steps = tonumber(f[10]), tonumber(f[11])
-        if c.step == 0 then c.step = nil end
-        if c.steps == 0 then c.steps = nil end
-        c.cfg = nilIfEmpty(unesc(f[12]))
+        -- 8-12: guide and step from versions before 1.12.0, no longer shown
         c.rev = tonumber(f[13])
         c.rested, c.resting, c.restedAt = tonumber(f[14]), tonumber(f[15]), tonumber(f[16])
         c.synced = time()
@@ -848,10 +759,15 @@ local function InitDB()
     -- Quest lists were dropped in 1.8.0; clear what earlier versions saved.
     db.ignored = nil
     for _, c in pairs(db.chars) do c.done, c.gq, c.guides, c.qrev, c.race = nil, nil, nil, nil, nil end
+    -- Guide steps, gear and recipes were dropped in 1.12.0.
+    db.notes = nil
+    for _, c in pairs(db.chars) do
+        c.group, c.guide, c.step, c.steps, c.cfg = nil, nil, nil, nil, nil
+        if c.x then c.x.eq, c.x.bag, c.x.bagStats, c.x.craft = nil, nil, nil, nil end
+    end
     db.minimap = db.minimap or {}
     db.sync = db.sync or {}
     db.sync.drops = db.sync.drops or {}
-    db.notes = db.notes or {}
     db.share = db.share or { on = true }
     db.share.counts = db.share.counts or {}
     if not db.pairs then
@@ -962,7 +878,7 @@ events:SetScript("OnEvent", function(_, event, ...)
             end
         end)
         C_Timer.After(6, function()
-            Snapshot() -- RestedXP has loaded its guide by now
+            Snapshot()
             TryHello(true)
         end)
         C_Timer.After(12, function() ns.PrintSummary(true) end)
