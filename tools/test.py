@@ -628,6 +628,11 @@ def rested_xp():
     report = " / ".join(reji.ns.SyncReport().values())
     check("/duo sync compares the counted rested XP with the game's", "counted 2160" in report and "game says 2500" in report,
           report)
+    band = lambda p: {(1, 0.3, 0.3): "red", (1, 0.82, 0): "yellow", (0.25, 1, 0.25): "green"}.get(
+        tuple(round(x, 2) for x in mark.ns.RestedColor(p)))
+    got = [band(p) for p in (5, 49, 50, 149, 150)]
+    check("rested XP colour: red under half a level, yellow to the cap, green at the cap",
+          got == ["red", "red", "yellow", "yellow", "green"], "got %r" % (got,))
     mark.ns.ToggleUI()
     err = mark.db().sync.refreshError
     check("Mark's window draws with rested XP", err is None, str(err and err.err))

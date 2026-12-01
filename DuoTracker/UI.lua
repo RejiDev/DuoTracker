@@ -284,9 +284,16 @@ local function XPBar(row)
     rested:SetHeight(5)
     rested:SetColorTexture(0.44, 0.66, 1, 0.55)
     local label = FS(row, "GameFontHighlightSmall", "CENTER")
-    label:SetTextColor(0.44, 0.66, 1)
     fill.track, fill.rested, fill.label = track, rested, label
     return track, fill
+end
+
+-- Rested XP label colour by how full it is, as Altoholic does: red under half a level,
+-- yellow up to the cap, green at the cap of one and a half levels (anything more is wasted).
+function ns.RestedColor(pct)
+    if pct >= 150 then return 0.25, 1, 0.25 end
+    if pct >= 50 then return 1, 0.82, 0 end
+    return 1, 0.3, 0.3
 end
 
 -- fromRight: the bar fills right to left (your side of the overview).
@@ -311,6 +318,7 @@ local function SetXPBar(fill, c, fromRight)
     end
     -- "~" marks a figure counted forward while the character is logged out.
     label:SetText((full and full > 0) and ((counted and "~" or "") .. full .. "% rested") or "")
+    if full then label:SetTextColor(ns.RestedColor(full)) end
     local restedPct = math.min(full or 0, 100 - pct)
     local rested = fill.rested
     if restedPct <= 0 then
