@@ -289,9 +289,9 @@ local function XPBar(row)
 end
 
 -- Rested XP label colour by how full it is, as Altoholic does: red under half a level,
--- yellow up to the cap, green at the cap of one and a half levels (anything more is wasted).
+-- yellow under a full level, green from a full level up to the cap of one and a half.
 function ns.RestedColor(pct)
-    if pct >= 150 then return 0.25, 1, 0.25 end
+    if pct >= 100 then return 0.25, 1, 0.25 end
     if pct >= 50 then return 1, 0.82, 0 end
     return 1, 0.3, 0.3
 end
