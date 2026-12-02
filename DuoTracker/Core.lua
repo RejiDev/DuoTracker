@@ -8,6 +8,10 @@ local PROTO = 1
 -- 255 for traffic fairness, and 220 is what sync has always worked with, so both use it.
 local CHUNK = { BN = 220, PARTY = 220 }
 local SEND_INTERVAL = 0.25 -- seconds between outgoing messages
+-- The game lets each addon prefix send 10 party messages at once, then one more per second.
+local PARTY_BURST, PARTY_REFILL = 10, 1
+-- A channel the partner spoke on this recently still works (both sides say hello every 5 minutes).
+local HEARD_FRESH = 900
 
 -- The built-in pairs. Either side of a pair can be yours; the addon works out
 -- which by seeing which characters log in on this account.
@@ -25,6 +29,11 @@ ns.DEFAULT_PAIRS = {
 local db
 local me                 -- snapshot of the character that is logged in
 local partner            -- { kind = "BN", id = n } or { kind = "PARTY" }
+-- When the partner was last heard on each channel. Each side may see the other on
+-- Battle.net or not (showing offline hides you), so the channel they spoke on is the one that works.
+local heardBN, heardParty -- { id = n, at = t } and a time
+local PickChannel         -- defined with the partner search below
+local partyTokens, partyFilledAt = PARTY_BURST, 0
 local queue, inbox = {}, {}
 local msgSeq = math.random(1, 90000)
 local dirty = false
@@ -121,7 +130,6 @@ end
 local DROP = {
     UNKNOWN_SENDER = "unknown_sender",     -- Battle.net message from someone who isn't the partner
     PARTY_NOT_PAIRED = "party_not_paired", -- party message from a character not in the pair list
-    PARTY_WHILE_BN = "party_while_bn",     -- party message while already syncing over Battle.net
     PROTO = "proto",                       -- the other side speaks a different message format
     NOT_IN_GROUP = "not_in_group",         -- a party message queued after leaving the group
     EXPIRED = "expired",                   -- a message whose parts didn't all arrive within 2 minutes
@@ -132,7 +140,6 @@ ns.DROP = DROP
 local DROP_TEXT = {
     [DROP.UNKNOWN_SENDER] = "a Battle.net message came from someone who isn't your partner",
     [DROP.PARTY_NOT_PAIRED] = "a party message came from a character not in the pair list",
-    [DROP.PARTY_WHILE_BN] = "a party message was ignored because Battle.net sync was in use",
     [DROP.PROTO] = "the other addon uses a different message format",
     [DROP.NOT_IN_GROUP] = "a party message was left unsent after leaving the group",
     [DROP.EXPIRED] = "a message arrived incomplete",
@@ -426,9 +433,25 @@ function ns.SendToPartner(text)
     if partner then Send(partner, text) end
 end
 
+-- Whether the party allowance has a message left; it refills one per second up to the burst.
+local function PartyReady()
+    local now = GetTime()
+    partyTokens = math.min(PARTY_BURST, partyTokens + (now - partyFilledAt) * PARTY_REFILL)
+    partyFilledAt = now
+    return partyTokens >= 1
+end
+
 local function Pump()
-    local item = table.remove(queue, 1)
-    if not item then return end
+    -- The first part that may go now: party parts wait for the allowance, Battle.net parts don't.
+    local pick
+    for i, item in ipairs(queue) do
+        if item[1].kind ~= "PARTY" or PartyReady() then
+            pick = i
+            break
+        end
+    end
+    if not pick then return end
+    local item = table.remove(queue, pick)
     local target, text = item[1], item[2]
     if target.kind == "BN" then
         local ok, result = pcall(BNSendGameData, target.id, PREFIX, text)
@@ -440,8 +463,16 @@ local function Pump()
             return
         end
         -- Older clients return true/false, newer ones Enum.SendAddonMessageResult.
+        partyTokens = partyTokens - 1
         local ok, result = pcall(C_ChatInfo.SendAddonMessage, PREFIX, text, "PARTY")
-        local success = Enum and Enum.SendAddonMessageResult and Enum.SendAddonMessageResult.Success or 0
+        local codes = Enum and Enum.SendAddonMessageResult
+        local success = codes and codes.Success or 0
+        if ok and codes and codes.AddonMessageThrottle and result == codes.AddonMessageThrottle then
+            -- The game says wait: this part goes again once the allowance refills.
+            partyTokens = 0
+            table.insert(queue, pick, item)
+            return
+        end
         if not ok or result == false or (type(result) == "number" and result ~= success) then
             Drop(DROP.SEND_ERROR, ok and ("result " .. tostring(result)) or result)
         end
@@ -492,12 +523,12 @@ end
 
 ns.DecodeIds = DecodeIds
 
-local function SendChanges(known)
+local function SendChanges(known, to)
     -- Sends each of this account's shared characters the partner doesn't have the latest of.
     for key, c in pairs(db.chars) do
         if c.mine and not ns.Private(c) then
             local k = known[key]
-            if not k or k.rev ~= (c.rev or 0) then Send(partner, BuildStatus(key, c)) end
+            if not k or k.rev ~= (c.rev or 0) then Send(to, BuildStatus(key, c)) end
         end
     end
 end
@@ -528,7 +559,7 @@ local function Handle(text, from)
             local key, rev = entry:match("^(.-):(%d+):%d+$")
             if key then known[unesc(key)] = { rev = tonumber(rev) } end
         end
-        partner = from
+        partner = PickChannel() or from -- this hello may be the first word on a channel that works
         local theirs = f[5] and unesc(f[5])
         db.sync.partnerVersion = theirs
         if theirs and IsNewer(theirs, MyVersion()) then
@@ -547,8 +578,8 @@ local function Handle(text, from)
         else
             db.reloadedFor = nil
         end
-        if f[3] == "1" then Send(partner, BuildHello(false)) end
-        SendChanges(known)
+        if f[3] == "1" then Send(from, BuildHello(false)) end -- answered where it was asked
+        SendChanges(known, from)
         for _, hook in ipairs(ns.helloHooks) do hook(known, f[6] or "") end
         AfterSync()
     elseif kind == "S" and #f >= 13 then
@@ -574,6 +605,7 @@ local function Receive(text, senderKey, from)
     local id, i, n, data = text:match("^M#(%d+)#(%d+)#(%d+)#(.*)$")
     if not id then return end
     i, n = tonumber(i), tonumber(n)
+    if from.kind == "BN" then heardBN = { id = from.id, at = time() } else heardParty = time() end
     local slot = senderKey .. ":" .. id
     local box = inbox[slot]
     if not box then
@@ -650,26 +682,38 @@ end
 
 ns.FullName, ns.PartyHasPartner = FullName, PartyHasPartner
 
+local function Fresh(at)
+    return at ~= nil and time() - at <= HEARD_FRESH
+end
+
+-- The channel to talk to the partner on, and their Battle.net game account if this side sees one.
+-- Battle.net when they were heard on it, then the party when they were heard there, then
+-- whatever the game shows: one side may see the other on Battle.net while the other can't.
+PickChannel = function()
+    local bnID = FindBNPartner()
+    local party = PartyHasPartner()
+    if bnID and heardBN and heardBN.id == bnID and Fresh(heardBN.at) then return { kind = "BN", id = bnID }, bnID end
+    if party and Fresh(heardParty) then return { kind = "PARTY" }, bnID end
+    if bnID then return { kind = "BN", id = bnID }, bnID end
+    if party then return { kind = "PARTY" }, bnID end
+    return nil, nil
+end
+
 local function TryHello(force)
-    local id, tag = FindBNPartner()
-    if id then
-        if force or not partner or partner.kind ~= "BN" or partner.id ~= id or time() - helloAt > 300 then
-            partner = { kind = "BN", id = id }
+    local ch, bnID = PickChannel()
+    if ch then
+        local switched = not (partner and partner.kind == ch.kind and partner.id == ch.id)
+        partner = ch
+        if force or switched or time() - helloAt > 300 then
             helloAt = time()
             db.sync.lastHelloOut = time()
-            Send(partner, BuildHello(true))
+            -- In the party while Battle.net shows them too: the answer is asked for on Battle.net,
+            -- so once they can see you there as well, both sides move back to it.
+            local probe = ch.kind == "PARTY" and bnID
+            Send(ch, BuildHello(not probe))
+            if probe then Send({ kind = "BN", id = bnID }, BuildHello(true)) end
         end
-        db.sync.found = { how = "bn", at = time() }
-        return true
-    end
-    if PartyHasPartner() then
-        if force or not partner or partner.kind ~= "PARTY" or time() - helloAt > 300 then
-            partner = { kind = "PARTY" }
-            helloAt = time()
-            db.sync.lastHelloOut = time()
-            Send(partner, BuildHello(true))
-        end
-        db.sync.found = { how = "party", at = time() }
+        db.sync.found = { how = ch.kind == "BN" and "bn" or "party", at = time() }
         return true
     end
     if partner or not db.sync.found or db.sync.found.how ~= "none" then
@@ -701,6 +745,8 @@ function ns.SyncReport()
         ", BattleTag " .. tostring(db.partnerTag or "not learned yet") .. "."
     lines[#lines + 1] = "Last hello sent " .. ns.Ago(st.lastHelloOut):lower() .. "; last message from " .. who .. " " ..
         (st.lastIn and (ns.Ago(st.lastIn.at):lower() .. " (" .. tostring(st.lastIn.kind) .. ")") or "never") .. "."
+    lines[#lines + 1] = "Heard from " .. who .. " over Battle.net " .. (heardBN and ns.Ago(heardBN.at):lower() or "never") ..
+        ", in the party " .. (heardParty and ns.Ago(heardParty):lower() or "never") .. " (this session)."
     lines[#lines + 1] = who .. "'s version " .. tostring(st.partnerVersion or "unknown") .. ", yours " .. MyVersion() ..
         ". Waiting to send: " .. #queue .. " part(s)." ..
         (st.bnResult and (" Last Battle.net send returned " .. st.bnResult.result .. ".") or "")
@@ -768,6 +814,9 @@ local function InitDB()
     db.minimap = db.minimap or {}
     db.sync = db.sync or {}
     db.sync.drops = db.sync.drops or {}
+    -- Party messages are taken while Battle.net is in use since 1.12.3; the old count meant nothing.
+    db.sync.drops.party_while_bn = nil
+    if db.sync.lastDrop == "party_while_bn" then db.sync.lastDrop = nil end
     db.share = db.share or { on = true }
     db.share.counts = db.share.counts or {}
     if not db.pairs then
@@ -900,10 +949,6 @@ events:SetScript("OnEvent", function(_, event, ...)
         local key = norm(sender:match("^[^-]+"))
         if not ns.PartnerInParty(sender:match("^[^-]+")) then
             Drop(DROP.PARTY_NOT_PAIRED, sender)
-            return
-        end
-        if partner and partner.kind == "BN" then
-            Drop(DROP.PARTY_WHILE_BN, sender)
             return
         end
         Receive(text, "p" .. key, { kind = "PARTY" })

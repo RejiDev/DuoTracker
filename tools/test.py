@@ -20,7 +20,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADDON = os.path.join(ROOT, "DuoTracker")
 # Versions players may still be running, by the commit that released them.
 OLD_VERSIONS = {"1.6.1": "48961e0", "1.7.0": "0e9e8a9", "1.8.0": "3097c76", "1.9.0": "5e6d839",
-                "1.10.0": "0827575", "1.11.0": "514d114", "1.11.1": "368c7d8"}
+                "1.10.0": "0827575", "1.11.0": "514d114", "1.11.1": "368c7d8",
+                "1.12.2": "c712dc2"}
 
 FAKE_WOW = r"""
 local clock = 1800000000
@@ -140,10 +141,19 @@ function GetProfessionInfo(i)
     local p = player.profs[i]
     return p[1], nil, p[2], p[3]
 end
+-- The game's own party allowance: 10 messages at once, then one per second; past it a send is refused.
+Enum = { SendAddonMessageResult = { Success = 0, AddonMessageThrottle = 3, NotInGroup = 5 } }
+local allowance, filledAt = 10, 0
 C_ChatInfo = {
     RegisterAddonMessagePrefix = function() return true end,
     SendAddonMessage = function(prefix, text, channel)
-        if not link.party then return 1 end
+        if not link.party then return 5 end
+        allowance, filledAt = math.min(10, allowance + (clock - filledAt)), clock
+        if allowance < 1 then
+            link.throttled = (link.throttled or 0) + 1
+            return 3
+        end
+        allowance = allowance - 1
         link.partyOut[#link.partyOut + 1] = { prefix, text }
         return 0
     end,
@@ -702,6 +712,82 @@ def party_on_unpaired_alt():
     check("Reji doesn't get Mark's private alt", reji.char("markalt") is None)
 
 
+def invisible_in_party(mark_version):
+    """Reji shows offline on Battle.net and is in Mark's party: Reji still sees Mark on Battle.net,
+    Mark doesn't see Reji there, so the party is the only way both can hear each other."""
+    print("Reji invisible on Battle.net, grouped with Mark on %s" % mark_version)
+    reji = Player("Reji", "current", "Reji#1111", 101)
+    mark = Player("Mark", mark_version, "Mark#2222", 202)
+    reji.play("Reji Planty", "WARRIOR", 20, 9352, 23200)
+    mark.play("Marjorie Dawes", "ROGUE", 18, 13961, 19400)
+    mark.g.player.rested, mark.g.player.resting = 3880, True  # 20% of a level
+    reji.login()
+    mark.login()
+    connect(reji, mark, "Reji Planty", "Marjorie Dawes", "party")
+    rl = reji.g.link  # Reji sees Mark online on Battle.net; Mark's link.online stays false
+    rl.online, rl.id, rl.tag, rl.character = True, mark.account_id, mark.tag, "Marjorie"
+    run(reji, mark, 30)
+    c = reji.char("marjoriedawes")
+    got = c and (c.level, c.xp, c.rested)
+    check("Reji gets Mark's character and rested XP", got == (18, 13961, 3880), "got %r" % (got,))
+    check("Mark gets Reji's character", xp_of(mark, "rejiplanty") == (20, 9352), "got %r" % (xp_of(mark, "rejiplanty"),))
+    for xp in (14500, 15200):
+        mark.g.player.xp = xp
+        run(reji, mark, 30)
+        check("Reji sees Mark's XP reach %d within 30 s" % xp, xp_of(reji, "marjoriedawes") == (18, xp),
+              "got %r" % (xp_of(reji, "marjoriedawes"),))
+    reji.g.player.xp = 12000
+    run(reji, mark, 30)
+    check("Mark sees Reji's XP change within 30 s", xp_of(mark, "rejiplanty") == (20, 12000),
+          "got %r" % (xp_of(mark, "rejiplanty"),))
+    drops = reji.db().sync.drops
+    got = {k: drops[k].n for k in drops}
+    check("Reji's addon throws none of Mark's messages away", not got, "dropped %r" % got)
+    check("both sides talk in the party", reji.db().sync.found.how == "party" and mark.db().sync.found.how == "party",
+          "%s / %s" % (reji.db().sync.found.how, mark.db().sync.found.how))
+    if mark_version == "current":
+        run(reji, mark, 1800)
+        d = mark.db().sync.drops["unknown_sender"]
+        n = d.n if d else 0
+        check("Mark's addon gets at most one hello it can't place every 5 minutes", n <= 2100 // 300 + 1, "got %d" % n)
+        check("and doesn't call it a sync problem while messages come in",
+              mark.db().sync.lastIn.at >= (d.at if d else 0), "drop at %r, last in %r" % (d and d.at, mark.db().sync.lastIn.at))
+    # Reji turns visible again: both sides see each other on Battle.net and in the party.
+    ml = mark.g.link
+    ml.online, ml.id, ml.tag, ml.character = True, reji.account_id, reji.tag, "Reji"
+    run(reji, mark, 400)
+    if mark_version == "current":
+        check("both sides move back to Battle.net", reji.db().sync.found.how == "bn" and mark.db().sync.found.how == "bn",
+              "%s / %s" % (reji.db().sync.found.how, mark.db().sync.found.how))
+    mark.g.player.xp = 16100
+    run(reji, mark, 30)
+    check("after turning visible again Reji still sees Mark's XP within 30 s", xp_of(reji, "marjoriedawes") == (18, 16100),
+          "got %r" % (xp_of(reji, "marjoriedawes"),))
+    reji.g.player.xp = 13000
+    run(reji, mark, 30)
+    check("and Mark still sees Reji's", xp_of(mark, "rejiplanty") == (20, 13000), "got %r" % (xp_of(mark, "rejiplanty"),))
+    errs = reji.errors() + mark.errors()
+    check("no Lua errors", not errs, "; ".join(errs[:3]))
+
+
+def party_throttle(reji_version="current"):
+    """Reji shares many characters with Mark over the party: the game refuses party messages past
+    10 at once and one a second, and none of them may be lost."""
+    print("Many characters over the party, Reji on %s" % reji_version)
+    alts = ["Alt%s Name" % chr(97 + i) for i in range(14)]
+    setup = "DuoTrackerDB = { schema = 3, chars = {} }\n" + "".join(
+        'DuoTrackerDB.chars["%s"] = { name = "%s", mine = true, shared = true, rev = 5, level = 10, xp = 1, xpmax = 100 }\n'
+        % (n.lower().replace(" ", ""), n) for n in alts)
+    reji, mark = start(reji_version, "current", transport="party", reji_lua=setup)
+    run(reji, mark, 120)
+    got = sum(1 for n in alts if mark.char(n.lower().replace(" ", "")) is not None)
+    check("Mark gets all %d of Reji's characters within 2 minutes" % len(alts), got == len(alts), "got %d" % got)
+    d = reji.db().sync.drops
+    check("no party message refused and dropped", d["send_error"] is None, str(d["send_error"] and d["send_error"].detail))
+    e = mark.db().sync.drops["expired"]
+    check("none arrives incomplete", e is None, str(e and e.detail))
+
+
 def main():
     sync_pair("current", "current")
     for old in OLD_VERSIONS:
@@ -715,6 +801,9 @@ def main():
     pair_editing()
     private_characters()
     party_on_unpaired_alt()
+    for v in ("current", "1.11.1", "1.11.0"):
+        invisible_in_party(v)
+    party_throttle()
     rested_xp()
     logout_keeps_readings()
     gold_and_professions()

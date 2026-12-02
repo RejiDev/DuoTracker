@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Duo Tracker
 ## Notes: One screen with every levelling pair: level, XP, rested XP, gold and professions for both of you.
-## Version: 1.12.2
+## Version: 1.12.3
 ## IconTexture: Interface\AddOns\DuoTracker\icon
 ## SavedVariables: DuoTrackerDB
 

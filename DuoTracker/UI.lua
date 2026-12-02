@@ -467,8 +467,10 @@ function ns.RefreshUI()
         ", last heard from " .. (st.lastIn and ns.Ago(st.lastIn.at):lower() or "never") ..
         (st.partnerVersion and (" (version " .. st.partnerVersion .. ")") or "") .. "."
     local drop = st.lastDrop and st.drops[st.lastDrop]
-    if drop and time() - drop.at < 3600 then
-        text = text .. "\n|cfff2a154Sync problem " .. ns.Ago(drop.at):lower() .. ": " .. ns.DropText(st.lastDrop) ..
+    -- Only a problem while nothing has come in since: a hello on a channel the partner can't
+    -- see you on is dropped there and answered on the other one.
+    if drop and time() - drop.at < 3600 and drop.at > (st.lastIn and st.lastIn.at or 0) then
+        text = text .. "\n|cfff2a154Sync problem " .. ns.Ago(drop.at):lower() .. ": " .. (ns.DropText(st.lastDrop) or st.lastDrop) ..
             ". Type /duo sync for details.|r"
     end
     info:SetText(text)
