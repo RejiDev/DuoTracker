@@ -770,6 +770,26 @@ def invisible_in_party(mark_version):
     check("no Lua errors", not errs, "; ".join(errs[:3]))
 
 
+def invisible_mid_session():
+    """Grouped and both visible on Battle.net, then Reji switches to showing offline."""
+    print("Reji goes invisible on Battle.net while grouped with Mark")
+    reji, mark = start("current", "current")
+    connect(reji, mark, "Reji Planty", "Marjorie Dawes", "party")
+    run(reji, mark, 60)
+    mark.g.link.online = False
+    mark.lua.eval("fire")("BN_FRIEND_INFO_CHANGED")
+    mark.g.player.xp = 14500
+    run(reji, mark, 30)
+    check("Reji sees Mark's XP within 30 s", xp_of(reji, "marjoriedawes") == (18, 14500),
+          "got %r" % (xp_of(reji, "marjoriedawes"),))
+    reji.g.player.xp = 12000
+    run(reji, mark, 30)
+    check("Mark sees Reji's XP within 30 s", xp_of(mark, "rejiplanty") == (20, 12000),
+          "got %r" % (xp_of(mark, "rejiplanty"),))
+    errs = reji.errors() + mark.errors()
+    check("no Lua errors", not errs, "; ".join(errs[:3]))
+
+
 def party_throttle(reji_version="current"):
     """Reji shares many characters with Mark over the party: the game refuses party messages past
     10 at once and one a second, and none of them may be lost."""
@@ -804,6 +824,7 @@ def main():
     for v in ("current", "1.11.1", "1.11.0"):
         invisible_in_party(v)
     party_throttle()
+    invisible_mid_session()
     rested_xp()
     logout_keeps_readings()
     gold_and_professions()

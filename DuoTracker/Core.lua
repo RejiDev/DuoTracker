@@ -559,6 +559,9 @@ local function Handle(text, from)
             local key, rev = entry:match("^(.-):(%d+):%d+$")
             if key then known[unesc(key)] = { rev = tonumber(rev) } end
         end
+        -- A party hello asking for an answer comes from a side that can't see you on Battle.net
+        -- (every version sends those only then), so Battle.net doesn't reach them now.
+        if from.kind == "PARTY" and f[3] == "1" then heardBN = nil end
         partner = PickChannel() or from -- this hello may be the first word on a channel that works
         local theirs = f[5] and unesc(f[5])
         db.sync.partnerVersion = theirs
@@ -707,11 +710,12 @@ local function TryHello(force)
         if force or switched or time() - helloAt > 300 then
             helloAt = time()
             db.sync.lastHelloOut = time()
-            -- In the party while Battle.net shows them too: the answer is asked for on Battle.net,
-            -- so once they can see you there as well, both sides move back to it.
-            local probe = ch.kind == "PARTY" and bnID
-            Send(ch, BuildHello(not probe))
+            -- In the party while Battle.net shows them too, the timed hello asks for its answer on
+            -- Battle.net, so once they can see you there as well both sides move back to it. A party
+            -- hello asking for an answer tells the other side you can't see them on Battle.net.
+            local probe = ch.kind == "PARTY" and bnID and not (force or switched)
             if probe then Send({ kind = "BN", id = bnID }, BuildHello(true)) end
+            Send(ch, BuildHello(not probe))
         end
         db.sync.found = { how = ch.kind == "BN" and "bn" or "party", at = time() }
         return true
@@ -965,7 +969,8 @@ events:SetScript("OnEvent", function(_, event, ...)
         Snapshot(true) -- keeps the last real reading, notes the logout time
         loggedOut = true
     elseif event == "BN_FRIEND_INFO_CHANGED" or event == "GROUP_ROSTER_UPDATE" then
-        if not partner and time() - lastTry >= 5 then
+        -- Also with a partner: they may have just gone offline on Battle.net or left the party.
+        if time() - lastTry >= 5 then
             lastTry = time()
             TryHello(false)
         end
