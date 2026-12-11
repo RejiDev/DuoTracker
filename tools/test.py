@@ -681,7 +681,7 @@ def logout_keeps_readings():
 
 
 def gold_and_professions():
-    """The one-screen overview shows each character's gold and main professions, also from an older partner."""
+    """The one-screen overview shows each character's main professions (gold is not shown), also from an older partner."""
     for mark_version in ("current", "1.9.0", "1.11.1"):
         print("Gold and professions, Mark on %s" % mark_version)
         reji, mark = start("current", mark_version)
@@ -691,7 +691,7 @@ def gold_and_professions():
         mark.lua.eval("fire")("SKILL_LINES_CHANGED")
         run(reji, mark, 90)
         line = reji.ns.ExtraLine(reji.char("marjoriedawes"))
-        check("Reji sees Mark's gold and main professions", line == "15g 51s · Leatherworking 114 · Skinning 87",
+        check("Reji sees Mark's main professions, no gold", line == "Leatherworking 114 · Skinning 87",
               "got %r" % line)
         reji.ns.ToggleUI()
         err = reji.db().sync.refreshError

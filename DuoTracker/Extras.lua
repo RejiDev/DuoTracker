@@ -112,19 +112,12 @@ end)
 -- What the window shows
 ------------------------------------------------------------------------
 
-function ns.Money(copper)
-    copper = copper or 0
-    local g, s = math.floor(copper / 10000), math.floor(copper % 10000 / 100)
-    if g > 0 then return g .. "g " .. s .. "s" end
-    return s .. "s " .. (copper % 100) .. "c"
-end
-
--- One short line: gold, then each main profession with its skill, e.g.
--- "34g 48s · Leatherworking 225 · Alchemy 150". Empty until the character has synced.
+-- One short line: each main profession with its skill, e.g.
+-- "Leatherworking 225 · Alchemy 150". Empty until the character has synced. Gold still syncs but is not shown.
 function ns.ExtraLine(c)
     local x = c and c.x
     if not x then return "" end
-    local parts = { ns.Money(x.gold) }
+    local parts = {}
     local primary = math.min(x.np or 2, #x.profs, 2)
     for i = 1, primary do parts[#parts + 1] = x.profs[i][1] .. " " .. x.profs[i][2] end
     return table.concat(parts, " · ")
